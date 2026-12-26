@@ -100,10 +100,13 @@ class Block(nn.Module):
 @dataclass
 class GPT2Config:
     block_size: int = 256
+    batch_size: int = 8
+    seq_len: int = 128
     vocab_size: int = 50304 # (In 50257 their are 50000 BPE tokens + 256 bytes tokens + 1 < |endoftext| > token)
     n_layers: int = 6
     n_head: int = 8
     n_embd: int = 512
+    num_epoch: int = 10
 
 
 class GPT2(nn.Module):
@@ -173,209 +176,209 @@ class GPT2(nn.Module):
 
 
 
-num_return_sequences = 5
-max_length = 30
+# num_return_sequences = 5
+# max_length = 30
 
-########################################
-## TRAINING PIPELINE
-########################################
+# ########################################
+# ## TRAINING PIPELINE
+# ########################################
 
-ddp = int(os.environ.get('RANK', -1)) != -1
+# ddp = int(os.environ.get('RANK', -1)) != -1
 
-if ddp:
-    assert torch.cuda.is_available(), "CUDA is required for distributed training"
-    init_process_group(backend="nccl")
-    ddp_rank = int(os.environ['RANK'])
-    ddp_local_rank = int(os.environ['LOCAL_RANK'])
-    ddp_world_size = int(os.environ['WORLD_SIZE'])
-    device= f'cuda:{ddp_local_rank}'
-    torch.cuda.set_device(device)
-    master_process = ddp_rank == 0
+# if ddp:
+#     assert torch.cuda.is_available(), "CUDA is required for distributed training"
+#     init_process_group(backend="nccl")
+#     ddp_rank = int(os.environ['RANK'])
+#     ddp_local_rank = int(os.environ['LOCAL_RANK'])
+#     ddp_world_size = int(os.environ['WORLD_SIZE'])
+#     device= f'cuda:{ddp_local_rank}'
+#     torch.cuda.set_device(device)
+#     master_process = ddp_rank == 0
 
-else:
-    ddp_rank = 0
-    ddp_local_rank = 0
-    ddp_world_size = 1
-    master_process = True
+# else:
+#     ddp_rank = 0
+#     ddp_local_rank = 0
+#     ddp_world_size = 1
+#     master_process = True
 
-    device = "cpu"
-    if torch.cuda.is_available():
-        device = "cuda"
-    elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
-        device = "mps"
-    print(f"Using device: {device}")
+#     device = "cpu"
+#     if torch.cuda.is_available():
+#         device = "cuda"
+#     elif hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+#         device = "mps"
+#     print(f"Using device: {device}")
 
 
-# device = "cpu"
+# # device = "cpu"
+# # if torch.cuda.is_available():
+# #     device = "cuda"
+
+# # print(f"Using device: {device}")
+
+# torch.manual_seed(1337)
 # if torch.cuda.is_available():
-#     device = "cuda"
+#     torch.cuda.manual_seed(1337)
 
-# print(f"Using device: {device}")
+# total_batch_size = 524288
+# B = 8
+# T = 128
 
-torch.manual_seed(1337)
-if torch.cuda.is_available():
-    torch.cuda.manual_seed(1337)
+# assert total_batch_size % (B * T * ddp_world_size) == 0, "make sure the total batch size is divisible by the product of B and T"
+# grad_accumulation_steps = total_batch_size // (B * T * ddp_world_size)
 
-total_batch_size = 524288
-B = 8
-T = 128
+# if master_process:
+#     print(f"Running with gradient accumulation steps: {grad_accumulation_steps}")
 
-assert total_batch_size % (B * T * ddp_world_size) == 0, "make sure the total batch size is divisible by the product of B and T"
-grad_accumulation_steps = total_batch_size // (B * T * ddp_world_size)
+# ## Training Pipeline
+# tokenizer = tiktoken.get_encoding('gpt2')
+# d = load_dataset("text", data_files={"train": "data/tinyshakespeare/input.txt"})["train"]
 
-if master_process:
-    print(f"Running with gradient accumulation steps: {grad_accumulation_steps}")
+# d = d["text"][:10000]
 
-## Training Pipeline 
-tokenizer = tiktoken.get_encoding('gpt2') 
-d = load_dataset("text", data_files={"train": "data/tinyshakespeare/input.txt"})["train"]
+# train_dataset = GPT2Dataset(device, d, tokenizer, 128, 2)
 
-d = d["text"][:10000]
-
-train_dataset = GPT2Dataset(device, d, tokenizer, 128, 2)
-
-if ddp:
-    train_sampler = DistributedSampler(
-        train_dataset,
-        num_replicas=ddp_world_size,
-        rank=ddp_rank,
-        shuffle=True,
-        drop_last=True
-    )
-else:
-    train_sampler = None
-
-train_dataloader = DataLoader(
-    train_dataset,
-    batch_size=B,
-    sampler=train_sampler,
-    shuffle=(train_sampler is None),
-    drop_last=True,
-    num_workers=0,
-    pin_memory=(device.startswith("cuda"))
-)
+# if ddp:
+#     train_sampler = DistributedSampler(
+#         train_dataset,
+#         num_replicas=ddp_world_size,
+#         rank=ddp_rank,
+#         shuffle=True,
+#         drop_last=True
+#     )
+# else:
+#     train_sampler = None
 
 # train_dataloader = DataLoader(
 #     train_dataset,
-#     batch_size = 8,
-#     shuffle= True,
-#     drop_last = True
+#     batch_size=B,
+#     sampler=train_sampler,
+#     shuffle=(train_sampler is None),
+#     drop_last=True,
+#     num_workers=0,
+#     pin_memory=(device.startswith("cuda"))
 # )
 
-# batch = next(iter(train_dataloader))
+# # train_dataloader = DataLoader(
+# #     train_dataset,
+# #     batch_size = 8,
+# #     shuffle= True,
+# #     drop_last = True
+# # )
 
-# GPT_input = batch["GPT_input"]
-# label = batch["label"]
+# # batch = next(iter(train_dataloader))
 
-# print(GPT_input.shape)
-# print(label.shape)
+# # GPT_input = batch["GPT_input"]
+# # label = batch["label"]
 
-# # tokens = tokenizer.encode("Hello, I am a language Model")
-# # tokens = torch.tensor(tokens ,dtype = torch.long)
-# # tokens = tokens.unsqueeze(0).repeat(num_return_sequences, 1)
-# # x = tokens.to(device)
+# # print(GPT_input.shape)
+# # print(label.shape)
 
-# x = GPT_input
-# y = label
-torch.set_float32_matmul_precision('high')
+# # # tokens = tokenizer.encode("Hello, I am a language Model")
+# # # tokens = torch.tensor(tokens ,dtype = torch.long)
+# # # tokens = tokens.unsqueeze(0).repeat(num_return_sequences, 1)
+# # # x = tokens.to(device)
+
+# # x = GPT_input
+# # y = label
+# torch.set_float32_matmul_precision('high')
  
-model = GPT2(GPT2Config())
-model.to(device)
-# model = torch.compile(model) 
+# model = GPT2(GPT2Config())
+# model.to(device)
+# # model = torch.compile(model)
 
-if ddp:
-    model = DDP(model, device_ids=[ddp_local_rank], output_device=ddp_local_rank)
+# if ddp:
+#     model = DDP(model, device_ids=[ddp_local_rank], output_device=ddp_local_rank)
 
-max_lr = 3e-4
-min_lr = max_lr * 0.1
-warmup_steps = 10
-max_steps = 50
+# max_lr = 3e-4
+# min_lr = max_lr * 0.1
+# warmup_steps = 10
+# max_steps = 50
 
-def get_lr(it):
+# def get_lr(it):
 
-    if it < warmup_steps:
-        return max_lr * (it +1)/warmup_steps
+#     if it < warmup_steps:
+#         return max_lr * (it +1)/warmup_steps
 
-    if it > max_steps:
-        return min_lr
+#     if it > max_steps:
+#         return min_lr
 
-    decay_ratio= (it-warmup_steps)/(max_steps - warmup_steps)
-    assert 0 <= decay_ratio <= 1
-    coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
-    return min_lr + coeff * (max_lr - min_lr)
-
-
-optimizer = torch.optim.AdamW(model.parameters() , lr= 3e-4, betas=(0.9, 0.95), eps=1e-8)
-batch_iter = iter(train_dataloader)
-
-for i in range(50):
-    t0 = time.time()
-    optimizer.zero_grad()
-    loss_accumulated = 0.0
-    for micro_step in range(grad_accumulation_steps):
-        batch = next(batch_iter)
-        x = batch["GPT_input"].to(device)
-        y = batch["label"].to(device)
-        with torch.autocast(device_type=device, dtype= torch.bfloat16):
-            _, loss = model(x , y)
-        loss = loss / grad_accumulation_steps
-        loss_accumulated += loss.detach()
-        if ddp:
-            model.require_backward_grad_sync = (micro_step == grad_accumulation_steps - 1)
-        loss.backward()
-
-    if ddp:
-        torch.dist.all_reduce(loss_accumulated, op=torch.dist.ReduceOp.AVG)
-    norm= torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-    lr = get_lr(i)
-    for param_group in optimizer.param_groups:
-        param_group['lr'] = lr
-
-    optimizer.step()
-    # this line helps in completing the queued process on GPU
-    torch.cuda.synchronize()
-
-    t1 = time.time()
-    dt = (t1 - t0) * 1000
-    token_processed = (train_dataloader.batch_size * train_dataloader.dataset.seq_len * grad_accumulation_steps * ddp_world_size)
-    token_per_sec = token_processed/(t1-t0)
-
-    if master_process:
-        print(f"step {i} | loss: {loss_accumulated.item() : .6f} | lr: {lr : .4e} | norm: {norm: .4f} | dt: {dt : .2f}ms | tok/sec: {token_per_sec: .2f}")
-
-if ddp:
-    destroy_process_group()
-# logits , loss = model(x, label)
-
-# print(loss)
-
-import sys ; sys.exit(0)
-
-torch.manual_seed(42)
-torch.cuda.manual_seed(42)
-
-while x.size(1) < max_length :
-    with torch.no_grad():
-
-        logits, loss = model(x)
-        logits = logits[: ,-1, :] # (B , T , vocab_size) -> (B, vocab_size) as we only want the last token's projection in each sentences in a batch
-
-        probs = torch.softmax(logits, dim= -1)
-
-        topk_probs, topk_indices = torch.topk(probs, 50, dim =-1)
-
-        ix = torch.multinomial(topk_probs, 1)
-        xcol = torch.gather(topk_indices , -1 , ix)
-        x = torch.cat((x ,xcol), dim = -1)
+#     decay_ratio= (it-warmup_steps)/(max_steps - warmup_steps)
+#     assert 0 <= decay_ratio <= 1
+#     coeff = 0.5 * (1.0 + math.cos(math.pi * decay_ratio))
+#     return min_lr + coeff * (max_lr - min_lr)
 
 
+# optimizer = torch.optim.AdamW(model.parameters() , lr= 3e-4, betas=(0.9, 0.95), eps=1e-8)
+# batch_iter = iter(train_dataloader)
+
+# for i in range(50):
+#     t0 = time.time()
+#     optimizer.zero_grad()
+#     loss_accumulated = 0.0
+#     for micro_step in range(grad_accumulation_steps):
+#         batch = next(batch_iter)
+#         x = batch["GPT_input"].to(device)
+#         y = batch["label"].to(device)
+#         with torch.autocast(device_type=device, dtype= torch.bfloat16):
+#             _, loss = model(x , y)
+#         loss = loss / grad_accumulation_steps
+#         loss_accumulated += loss.detach()
+#         if ddp:
+#             model.require_backward_grad_sync = (micro_step == grad_accumulation_steps - 1)
+#         loss.backward()
+
+#     if ddp:
+#         torch.dist.all_reduce(loss_accumulated, op=torch.dist.ReduceOp.AVG)
+#     norm= torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+#     lr = get_lr(i)
+#     for param_group in optimizer.param_groups:
+#         param_group['lr'] = lr
+
+#     optimizer.step()
+#     # this line helps in completing the queued process on GPU
+#     torch.cuda.synchronize()
+
+#     t1 = time.time()
+#     dt = (t1 - t0) * 1000
+#     token_processed = (train_dataloader.batch_size * train_dataloader.dataset.seq_len * grad_accumulation_steps * ddp_world_size)
+#     token_per_sec = token_processed/(t1-t0)
+
+#     if master_process:
+#         print(f"step {i} | loss: {loss_accumulated.item() : .6f} | lr: {lr : .4e} | norm: {norm: .4f} | dt: {dt : .2f}ms | tok/sec: {token_per_sec: .2f}")
+
+# if ddp:
+#     destroy_process_group()
+# # logits , loss = model(x, label)
+
+# # print(loss)
+
+# import sys ; sys.exit(0)
+
+# torch.manual_seed(42)
+# torch.cuda.manual_seed(42)
+
+# while x.size(1) < max_length :
+#     with torch.no_grad():
+
+#         logits, loss = model(x)
+#         logits = logits[: ,-1, :] # (B , T , vocab_size) -> (B, vocab_size) as we only want the last token's projection in each sentences in a batch
+
+#         probs = torch.softmax(logits, dim= -1)
+
+#         topk_probs, topk_indices = torch.topk(probs, 50, dim =-1)
+
+#         ix = torch.multinomial(topk_probs, 1)
+#         xcol = torch.gather(topk_indices , -1 , ix)
+#         x = torch.cat((x ,xcol), dim = -1)
 
 
-#Testing that whole setup is working (untrained model)
-for i in range(num_return_sequences):
-    tokens = x[i, :max_length].tolist()
-    decoded = tokenizer.decode(tokens)
-    print("> ", decoded)
+
+
+# #Testing that whole setup is working (untrained model)
+# for i in range(num_return_sequences):
+#     tokens = x[i, :max_length].tolist()
+#     decoded = tokenizer.decode(tokens)
+#     print("> ", decoded)
 
 
 
